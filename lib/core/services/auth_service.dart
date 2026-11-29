@@ -22,6 +22,8 @@ import '../models/user.dart';
 import 'auth_persistence_diagnostics.dart';
 import 'diagnostics_service.dart';
 
+typedef VerificationEmailRetry = ({DateTime retryAt, String message});
+
 /// Service for managing user authentication
 ///
 /// Provides methods for sign in, sign up, sign out, and
@@ -100,6 +102,7 @@ class AuthService extends ChangeNotifier {
   // Error state
   String? _errorMessage;
   bool _hasError = false;
+  ({String userId, VerificationEmailRetry retry})? _verificationEmailRetry;
   String? _guestWorkspaceId;
   String? _pendingGuestImportWorkspaceId;
   String? _pendingEmailLinkEmail;
@@ -144,6 +147,13 @@ class AuthService extends ChangeNotifier {
   String? get guestWorkspaceId => _guestWorkspaceId;
   String? get pendingGuestImportWorkspaceId => _pendingGuestImportWorkspaceId;
   String? get pendingEmailLinkEmail => _pendingEmailLinkEmail;
+
+  VerificationEmailRetry? get verificationEmailRetry {
+    final state = _verificationEmailRetry;
+    return state != null && state.userId == _currentUser?.id
+        ? state.retry
+        : null;
+  }
 
   /// User ID for local storage (Firebase UID for logged-in users, guest ID for guests)
   String? get userId {
@@ -665,6 +675,11 @@ class AuthService extends ChangeNotifier {
 
   /// Resend email verification
   Future<bool> resendVerificationEmail() async {
+    if (verificationEmailRetry?.retryAt.isAfter(DateTime.now()) ?? false) {
+      return false;
+    }
+
+    final uid = _currentUser?.id;
     _setLoading(true);
     _clearError();
 
@@ -672,7 +687,6 @@ class AuthService extends ChangeNotifier {
       final idToken = await _currentIdToken();
       if (idToken == null || idToken.isEmpty) {
         _setError('You need to be signed in to verify your email.');
-        _setLoading(false);
         return false;
       }
 
@@ -681,7 +695,7 @@ class AuthService extends ChangeNotifier {
         'AUTH_FLOW requesting verification email delivery',
       );
 
-      await _postEmailFunction(
+      final response = await _postEmailFunction(
         'send_verification_email_http',
         _buildEmailActionPayload(
           path: loginPath,
@@ -690,16 +704,81 @@ class AuthService extends ChangeNotifier {
         ),
         idToken: idToken,
       );
-      _setLoading(false);
+      if (response['alreadyVerified'] == true) {
+        if (_currentUser?.id == uid) {
+          await refreshCurrentUser();
+          if (_currentUser?.id == uid && _currentUser?.emailVerified != true) {
+            _setError(
+              'Your email is already verified. Reopen Profile to refresh.',
+            );
+          }
+        }
+        return false;
+      }
+
+      if (uid != null) {
+        _rememberVerificationEmailRetry(
+          uid,
+          _verificationRetrySeconds(response) ?? 60,
+          'Verification email sent. Check your inbox and spam folder.',
+        );
+      }
       return true;
+    } on _EmailFunctionException catch (e) {
+      final body = _decodeFunctionBody(e.response);
+      final retrySeconds = _verificationRetrySeconds(body);
+      final message = body['error'];
+      if (e.response.statusCode == 429 &&
+          uid != null &&
+          retrySeconds != null &&
+          message is String &&
+          message.isNotEmpty) {
+        _rememberVerificationEmailRetry(uid, retrySeconds, message);
+      } else if (e.response.statusCode == 401) {
+        _setError('Your session expired. Please sign in again and try again.');
+      } else {
+        _setError(
+          message is String && message.isNotEmpty
+              ? _mapEmailFunctionError(e)
+              : _verificationEmailSendFailed,
+        );
+      }
+      return false;
     } catch (e) {
       _diagnostics.error(
         'AuthService',
         'AUTH_FLOW verification email delivery failed: $e',
       );
-      _setError(_mapEmailFunctionError(e));
-      _setLoading(false);
+      _setError(
+        _mapEmailFunctionError(e, fallback: _verificationEmailSendFailed),
+      );
       return false;
+    } finally {
+      _setLoading(false);
+    }
+  }
+
+  static const _verificationEmailSendFailed =
+      "We couldn't send the verification email. Please try again.";
+
+  int? _verificationRetrySeconds(Map<String, dynamic> body) {
+    final seconds = body['retryAfterSeconds'];
+    return seconds is int && seconds > 0 ? seconds : null;
+  }
+
+  void _rememberVerificationEmailRetry(
+    String uid,
+    int seconds,
+    String message,
+  ) {
+    if (_currentUser?.id == uid) {
+      _verificationEmailRetry = (
+        userId: uid,
+        retry: (
+          retryAt: DateTime.now().add(Duration(seconds: seconds)),
+          message: message,
+        ),
+      );
     }
   }
 
@@ -1364,7 +1443,7 @@ class AuthService extends ChangeNotifier {
     );
   }
 
-  Future<void> _postEmailFunction(
+  Future<Map<String, dynamic>> _postEmailFunction(
     String functionName,
     Map<String, dynamic> payload, {
     String? idToken,
@@ -1403,7 +1482,7 @@ class AuthService extends ChangeNotifier {
         'AuthService',
         'AUTH_FLOW email function succeeded function=$functionName status=${response.statusCode}',
       );
-      return;
+      return _decodeFunctionBody(response);
     }
 
     final extractedError = _extractFunctionError(response);
@@ -1411,22 +1490,26 @@ class AuthService extends ChangeNotifier {
       'AuthService',
       'AUTH_FLOW email function failed function=$functionName status=${response.statusCode} error=$extractedError',
     );
-    throw Exception(extractedError);
+    throw _EmailFunctionException(response, extractedError);
   }
 
-  String _extractFunctionError(http.Response response) {
+  Map<String, dynamic> _decodeFunctionBody(http.Response response) {
     try {
       final body = jsonDecode(response.body);
       if (body is Map<String, dynamic>) {
-        final error = body['error'];
-        if (error is String && error.isNotEmpty) {
-          return error;
-        }
+        return body;
       }
-    } catch (_) {
-      // Fall back to the raw body when the response is not JSON.
+    } on FormatException {
+      // Older endpoints and infrastructure errors may return plain text.
     }
+    return const {};
+  }
 
+  String _extractFunctionError(http.Response response) {
+    final error = _decodeFunctionBody(response)['error'];
+    if (error is String && error.isNotEmpty) {
+      return error;
+    }
     if (response.body.isNotEmpty) {
       return response.body;
     }
@@ -1434,7 +1517,7 @@ class AuthService extends ChangeNotifier {
     return 'HTTP ${response.statusCode}';
   }
 
-  String _mapEmailFunctionError(Object error) {
+  String _mapEmailFunctionError(Object error, {String? fallback}) {
     final message = error.toString();
     final normalized = message.startsWith('Exception: ')
         ? message.substring('Exception: '.length)
@@ -1469,10 +1552,13 @@ class AuthService extends ChangeNotifier {
       return 'Failed to send reset email. Please try again.';
     }
     if (normalized.contains('Failed to send verification email')) {
-      return 'Failed to send verification email. Please try again.';
+      return _verificationEmailSendFailed;
+    }
+    if (normalized.contains('Failed to create verification email')) {
+      return "We couldn't create a verification link. Please try again.";
     }
 
-    return normalized;
+    return fallback ?? normalized;
   }
 
   Future<String?> _currentIdToken() async {
@@ -1558,4 +1644,14 @@ class AuthService extends ChangeNotifier {
       'AUTH_FLOW cleared guest workspace preference',
     );
   }
+}
+
+class _EmailFunctionException implements Exception {
+  const _EmailFunctionException(this.response, this.message);
+
+  final http.Response response;
+  final String message;
+
+  @override
+  String toString() => message;
 }

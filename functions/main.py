@@ -10,6 +10,7 @@ import requests
 import datetime
 import base64
 import json
+import math
 import uuid
 from urllib.parse import quote
 
@@ -43,6 +44,9 @@ def _storage():
 RESEND_API_URL = "https://api.resend.com/emails"
 RESEND_FROM_EMAIL = "TypeSync <typesync@khonager.de>"
 RESEND_API_KEY = SecretParam("RESEND_API_KEY")
+VERIFICATION_EMAIL_COOLDOWN_SECONDS = 60
+VERIFICATION_EMAIL_REQUEST_TIMEOUT_SECONDS = 90
+VERIFICATION_EMAIL_STATE_COLLECTION = "email_verification_requests"
 REVENUECAT_WEBHOOK_AUTH_TOKEN = SecretParam("REVENUECAT_WEBHOOK_AUTH_TOKEN")
 # A comma-separated allow-list of administrator email addresses.  Custom
 # Firebase Auth claims (`admin: true`) are also supported.  Keeping this in a
@@ -442,7 +446,7 @@ def _send_resend_email(
 
     if response.status_code < 200 or response.status_code >= 300:
         print(f"Resend send failed: {response.status_code} {response.text}")
-        raise RuntimeError("Email delivery failed")
+        raise requests.HTTPError("Email delivery failed", response=response)
 
 
 def _password_reset_email_content(email: str, action_link: str) -> tuple[str, str, str]:
@@ -591,40 +595,127 @@ def _send_magic_link_email_impl(data: dict) -> dict:
     return {"success": True}
 
 
-def _send_verification_email_impl(email: str, data: dict) -> dict:
-    if not email:
-        raise https_fn.HttpsError(
-            code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
-            message="Email is required."
-        )
+def _verification_retry_error(code: str, message: str, seconds: int) -> https_fn.HttpsError:
+    return https_fn.HttpsError(
+        code=https_fn.FunctionsErrorCode.RESOURCE_EXHAUSTED,
+        message=message,
+        details={"code": code, "retryAfterSeconds": seconds},
+    )
 
-    settings = _build_action_code_settings(data)
 
+def _deliver_verification_email(email: str, settings) -> None:
     try:
         action_link = _auth().generate_email_verification_link(
             email,
             action_code_settings=settings,
         )
-    except _auth().InvalidRecipientEmailError:
+    except ValueError as exc:
         raise https_fn.HttpsError(
             code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
-            message="Invalid email address."
-        )
+            message="Invalid verification email address or link settings.",
+        ) from exc
+    except _auth().TooManyAttemptsTryLaterError as exc:
+        raise _verification_retry_error(
+            "verification-email-rate-limited",
+            "The email service is receiving too many requests.",
+            VERIFICATION_EMAIL_COOLDOWN_SECONDS,
+        ) from exc
     except Exception as exc:
         print(f"Generate verification link failed: {exc}")
         raise https_fn.HttpsError(
             code=https_fn.FunctionsErrorCode.INTERNAL,
-            message="Failed to create verification email."
-        )
+            message="We couldn't create a verification link. Please try again.",
+            details={"code": "verification-link-failed"},
+        ) from exc
 
     subject, html_body, text_body = _verification_email_content(action_link)
-    _send_resend_email(
-        to_email=email,
-        subject=subject,
-        html_body=html_body,
-        text_body=text_body,
-    )
-    return {"success": True}
+    try:
+        _send_resend_email(
+            to_email=email,
+            subject=subject,
+            html_body=html_body,
+            text_body=text_body,
+        )
+    except requests.HTTPError as exc:
+        response = exc.response
+        if response is not None and response.status_code == 429:
+            retry_after = response.headers.get("Retry-After", "")
+            if retry_after.isascii() and retry_after.isdecimal():
+                raise _verification_retry_error(
+                    "verification-email-rate-limited",
+                    "The email service is receiving too many requests.",
+                    max(1, int(retry_after)),
+                ) from exc
+        raise
+
+
+def _send_verification_email_impl(uid: str, data: dict) -> dict:
+    user = _auth().get_user(uid)
+    if not user.email:
+        raise https_fn.HttpsError(
+            code=https_fn.FunctionsErrorCode.UNAUTHENTICATED,
+            message="Authenticated user email is required.",
+        )
+    if user.email_verified:
+        return {"success": True, "alreadyVerified": True}
+
+    try:
+        settings = _build_action_code_settings(data)
+    except ValueError as exc:
+        raise https_fn.HttpsError(
+            code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+            message="Invalid verification request.",
+        ) from exc
+
+    firestore = _firestore()
+    db = firestore.client()
+    state_ref = db.collection(VERIFICATION_EMAIL_STATE_COLLECTION).document(uid)
+    transaction = db.transaction()
+
+    @firestore.transactional
+    def reserve_send(transaction):
+        state = state_ref.get(transaction=transaction).to_dict() or {}
+        now = datetime.datetime.now(datetime.timezone.utc)
+        retry_at = state.get("retryAt")
+        if retry_at and retry_at > now:
+            remaining = math.ceil((retry_at - now).total_seconds())
+            if state.get("sent"):
+                raise _verification_retry_error(
+                    "verification-email-recently-sent",
+                    "We already sent you a verification email. Check your inbox and spam folder.",
+                    remaining,
+                )
+            raise _verification_retry_error(
+                "verification-email-in-progress",
+                "A verification email request is already in progress.",
+                min(remaining, 5),
+            )
+        transaction.set(state_ref, {
+            "retryAt": now + datetime.timedelta(seconds=VERIFICATION_EMAIL_REQUEST_TIMEOUT_SECONDS),
+            "sent": False,
+        })
+
+    reserve_send(transaction)
+    # Only change the reservation this request wrote, even if it has expired.
+    reservation = db.write_option(last_update_time=transaction.write_results[0].update_time)
+    try:
+        _deliver_verification_email(user.email, settings)
+    except Exception:
+        try:
+            state_ref.delete(option=reservation)
+        except Exception as exc:
+            print(f"Could not release verification email reservation: {exc}")
+        raise
+
+    try:
+        state_ref.update({
+            "retryAt": datetime.datetime.now(datetime.timezone.utc)
+            + datetime.timedelta(seconds=VERIFICATION_EMAIL_COOLDOWN_SECONDS),
+            "sent": True,
+        }, option=reservation)
+    except Exception as exc:
+        print(f"Could not record verification email delivery: {exc}")
+    return {"success": True, "retryAfterSeconds": VERIFICATION_EMAIL_COOLDOWN_SECONDS}
 
 
 @https_fn.on_call(secrets=[RESEND_API_KEY])
@@ -677,39 +768,62 @@ def send_sign_in_link_email_http(req: https_fn.Request) -> https_fn.Response:
         return _json_response({"error": "Failed to send sign-in email."}, status=500, cors=True)
 
 
-@https_fn.on_call(secrets=[RESEND_API_KEY])
+@https_fn.on_call(secrets=[RESEND_API_KEY], timeout_sec=VERIFICATION_EMAIL_REQUEST_TIMEOUT_SECONDS)
 def send_verification_email(req: https_fn.CallableRequest) -> dict:
-    if not req.auth or not req.auth.token.get("email"):
+    if not req.auth:
         raise https_fn.HttpsError(
             code=https_fn.FunctionsErrorCode.UNAUTHENTICATED,
             message="Authenticated user email is required."
         )
-    return _send_verification_email_impl(req.auth.token.get("email"), req.data or {})
+    return _send_verification_email_impl(req.auth.uid, req.data or {})
 
 
-@https_fn.on_request(secrets=[RESEND_API_KEY])
+@https_fn.on_request(secrets=[RESEND_API_KEY], timeout_sec=VERIFICATION_EMAIL_REQUEST_TIMEOUT_SECONDS)
 def send_verification_email_http(req: https_fn.Request) -> https_fn.Response:
     preflight = _handle_cors_preflight(req)
     if preflight is not None:
         return preflight
     if req.method != "POST":
-        return _json_response({"error": "Method not allowed"}, status=405, cors=True)
+        return _json_response(
+            {"code": "method-not-allowed", "error": "Method not allowed"},
+            status=405,
+            cors=True,
+        )
 
     try:
         uid = _verified_uid(req)
-        user = _auth().get_user(uid)
-        if not user.email:
-            return _json_response({"error": "Authenticated user email is required."}, status=400, cors=True)
+        try:
+            data = _request_json(req)
+        except ValueError as exc:
+            raise https_fn.HttpsError(
+                code=https_fn.FunctionsErrorCode.INVALID_ARGUMENT,
+                message="Invalid verification request.",
+            ) from exc
         return _json_response(
-            _send_verification_email_impl(user.email, _request_json(req)),
+            _send_verification_email_impl(uid, data),
             cors=True,
         )
     except https_fn.HttpsError as exc:
-        status = 401 if exc.code == https_fn.FunctionsErrorCode.UNAUTHENTICATED else 400
-        return _json_response({"error": exc.message}, status=status, cors=True)
+        status = {
+            https_fn.FunctionsErrorCode.UNAUTHENTICATED: 401,
+            https_fn.FunctionsErrorCode.INVALID_ARGUMENT: 400,
+            https_fn.FunctionsErrorCode.RESOURCE_EXHAUSTED: 429,
+        }.get(exc.code, 500)
+        payload = {"code": exc.code.value, "error": exc.message, **(exc.details or {})}
+        response = _json_response(payload, status=status, cors=True)
+        if "retryAfterSeconds" in payload:
+            response.headers["Retry-After"] = str(payload["retryAfterSeconds"])
+        return response
     except Exception as exc:
         print(f"Verification email HTTP handler failed: {exc}")
-        return _json_response({"error": "Failed to send verification email."}, status=500, cors=True)
+        return _json_response(
+            {
+                "code": "verification-email-send-failed",
+                "error": "We couldn't send the verification email. Please try again.",
+            },
+            status=500,
+            cors=True,
+        )
 
 
 def _bearer_token(req: https_fn.Request) -> str | None:
@@ -780,6 +894,11 @@ def _delete_account_resources(uid: str) -> dict:
     legacy_settings_ref = db.collection("settings").document(uid)
     if legacy_settings_ref.get().exists:
         legacy_settings_ref.delete()
+        deleted_documents += 1
+
+    verification_ref = db.collection(VERIFICATION_EMAIL_STATE_COLLECTION).document(uid)
+    if verification_ref.get().exists:
+        verification_ref.delete()
         deleted_documents += 1
 
     deleted_storage_objects = 0

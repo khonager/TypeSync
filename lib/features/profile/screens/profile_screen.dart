@@ -23,6 +23,7 @@ import '../../../core/services/theme_service.dart';
 import '../../../core/routes/app_router.dart';
 import '../../../core/widgets/desktop_window_frame.dart';
 import '../../home/widgets/home_bottom_bar.dart';
+import '../widgets/verification_email_button.dart';
 
 /// User profile screen
 class ProfileScreen extends StatefulWidget {
@@ -367,14 +368,10 @@ class _ProfileScreenState extends State<ProfileScreen>
               const SizedBox(height: 8),
               // Email verification status
               if (user != null && !user.emailVerified)
-                TextButton.icon(
+                VerificationEmailButton(
                   onPressed:
                       authService.isLoading ? null : _resendVerificationEmail,
-                  icon: const Icon(Icons.warning, size: 16),
-                  label: const Text('Verify email'),
-                  style: TextButton.styleFrom(
-                    foregroundColor: Colors.orange,
-                  ),
+                  retry: authService.verificationEmailRetry,
                 ),
             ],
           ),
@@ -820,12 +817,10 @@ class _ProfileScreenState extends State<ProfileScreen>
 
     if (!mounted) return;
 
-    _showMessage(
-      success
-          ? 'Verification email sent.'
-          : authService.errorMessage ??
-              'We could not send the verification email. Please try again.',
-    );
+    final error = authService.errorMessage;
+    if (!success && error != null) {
+      _showMessage(error);
+    }
   }
 
   void _showMessage(String message) {
