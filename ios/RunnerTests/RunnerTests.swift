@@ -8,7 +8,8 @@ final class RunnerTests: XCTestCase {
     let delegate = try XCTUnwrap(UIApplication.shared.delegate as? FlutterAppDelegate)
     let controller = try XCTUnwrap(delegate.window?.rootViewController as? FlutterViewController)
     XCTAssertNil(Bundle.main.object(forInfoDictionaryKey: "UIMainStoryboardFile"))
-    XCTAssertTrue(controller.engine.viewController === controller)
+    let engine = try XCTUnwrap(controller.engine)
+    XCTAssertTrue(engine.viewController === controller)
     let firstFrame = XCTNSPredicateExpectation(
       predicate: NSPredicate { _, _ in controller.isDisplayingFlutterUI },
       object: nil
