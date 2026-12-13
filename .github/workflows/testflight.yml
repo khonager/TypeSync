@@ -48,11 +48,15 @@ jobs:
           flutter pub get
           flutter precache --ios
           (cd ios && pod install)
-      - name: Test first Flutter frame on iPad
+      - name: Test first Flutter frame on iPhone 14 Pro Max and iPad
         run: |
-          device=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | endswith("iOS-26-5")) | .value[] | select(.name | startswith("iPad"))][0].udid')
+          phone=$(xcrun simctl create "TypeSync iPhone 14 Pro Max" \
+            com.apple.CoreSimulator.SimDeviceType.iPhone-14-Pro-Max \
+            com.apple.CoreSimulator.SimRuntime.iOS-26-5)
+          ipad=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | endswith("iOS-26-5")) | .value[] | select(.name | startswith("iPad"))][0].udid')
           xcodebuild test -quiet -workspace ios/Runner.xcworkspace -scheme Runner \
-            -configuration Debug -destination "id=$device" -parallel-testing-enabled NO \
+            -configuration Debug -destination "id=$phone" -destination "id=$ipad" \
+            -maximum-concurrent-test-simulator-destinations 1 -parallel-testing-enabled NO \
             -only-testing:RunnerTests/RunnerTests/testFirstFlutterFrame
       - name: Restore Apple billing config
         env:
