@@ -23,11 +23,10 @@ concurrency:
 
 jobs:
   release:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 100
     env:
-      # Flutter 3.27 uses UIApplicationDelegate. Linking SDK 27 requires UIScene.
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,7 +36,7 @@ jobs:
           xcodebuild -version
           sdk=$(xcrun --sdk iphoneos --show-sdk-version)
           echo "iPhoneOS SDK $sdk"
-          [[ "$sdk" == 26.* ]]
+          [[ "$sdk" == 27.* ]]
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.27.3'
@@ -53,7 +52,7 @@ jobs:
         run: |
           phone=$(xcrun simctl create "TypeSync iPhone 14 Pro Max" \
             com.apple.CoreSimulator.SimDeviceType.iPhone-14-Pro-Max \
-            com.apple.CoreSimulator.SimRuntime.iOS-26-5)
+            com.apple.CoreSimulator.SimRuntime.iOS-27-0)
           xcodebuild test -quiet -workspace ios/Runner.xcworkspace -scheme Runner \
             -configuration Debug -destination "id=$phone" -parallel-testing-enabled NO \
             -only-testing:RunnerTests/RunnerTests/testFirstFlutterFrame
@@ -61,7 +60,7 @@ jobs:
       - name: Test first Flutter frame on iPad
         timeout-minutes: 15
         run: |
-          ipad=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | endswith("iOS-26-5")) | .value[] | select(.name | startswith("iPad"))][0].udid')
+          ipad=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | endswith("iOS-27-0")) | .value[] | select(.name | startswith("iPad"))][0].udid')
           xcodebuild test-without-building -quiet -workspace ios/Runner.xcworkspace -scheme Runner \
             -configuration Debug -destination "id=$ipad" -parallel-testing-enabled NO \
             -only-testing:RunnerTests/RunnerTests/testFirstFlutterFrame
@@ -119,6 +118,9 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$plist")" = de.khonager.typesync
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")" = "$version"
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist")" = "$BUILD_NUMBER"
+          sdk_name=$(/usr/libexec/PlistBuddy -c 'Print DTSDKName' "$plist")
+          echo "Signed SDK: $sdk_name"
+          [[ "$sdk_name" == iphoneos27.* ]]
           echo "IPA_PATH=${ipas[0]}" >> "$GITHUB_ENV"
           echo "TypeSync $version ($BUILD_NUMBER)" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload to TestFlight

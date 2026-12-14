@@ -16,9 +16,11 @@ Use the App Store profile for `de.khonager.typesync` with Associated Domains.
 Set `REVENUECAT_APPLE_API_KEY` to TypeSync’s Apple public SDK key. The Firebase
 plist and other Flutter assets are versioned in Git.
 
-Flutter 3.27.3 supports the existing Quill editor. Its iOS runner uses the
-application-delegate lifecycle. Use Xcode 26.6 until the runner and Flutter
-plugins support UIScene. Apple requires SDK 27 for uploads starting April 2027.
+Use Xcode 27.1 with the iOS 27.1 SDK for TestFlight and Codemagic. Apple
+requires SDK 27 or later for uploads starting April 2027. The minimum deployment
+target remains iOS 15. The single-scene runner starts Flutter 3.27.3 before
+attaching its controller to the scene window. Verify the iPhone 14 Pro Max
+and iPad launch tests and check the signed IPA’s DTSDKName before upload.
 
 Verify processing and internal testing availability for the uploaded version and
 build in [TypeSync TestFlight](https://appstoreconnect.apple.com/apps/6762024261/testflight).

@@ -7,6 +7,8 @@ final class RunnerTests: XCTestCase {
   func testFirstFlutterFrame() throws {
     let delegate = try XCTUnwrap(UIApplication.shared.delegate as? FlutterAppDelegate)
     let controller = try XCTUnwrap(delegate.window?.rootViewController as? FlutterViewController)
+    let scene = try XCTUnwrap(delegate.window?.windowScene)
+    XCTAssertTrue(scene.windows.contains { $0.rootViewController === controller })
     XCTAssertNil(Bundle.main.object(forInfoDictionaryKey: "UIMainStoryboardFile"))
     let engine = try XCTUnwrap(controller.engine)
     XCTAssertTrue(engine.viewController === controller)
