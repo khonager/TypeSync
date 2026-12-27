@@ -71,6 +71,31 @@ jobs:
           $deps = Get-Content .dart_tool/package_config.json -Raw | ConvertFrom-Json
           $bridge = $deps.packages | Where-Object { $_.name -eq 'quill_native_bridge_windows' }
           if ($bridge.rootUri -notmatch 'quill_native_bridge_windows-0\.0\.2') { throw 'Real Windows clipboard bridge not selected' }
+          # Copy the pinned upstream package into the build workspace, never
+          # mutate the shared Pub cache. The older bridge references a removed
+          # Win32 spelling and opens the clipboard with no owner before write.
+          # Use the documented GMEM_MOVEABLE value (0x0002) and the actual
+          # foreground window as owner. These are narrow Win32 compatibility fixes.
+          $upstreamPath = ([uri]$bridge.rootUri).LocalPath
+          $localBridge = Join-Path $PWD 'windows/.typesync-quill-bridge'
+          Copy-Item -LiteralPath $upstreamPath -Destination $localBridge -Recurse
+          $bridgeSource = Join-Path $localBridge 'lib/quill_native_bridge_windows.dart'
+          $native = Get-Content -Raw $bridgeSource
+          if (!$native.Contains('GlobalAlloc(GMEM_MOVEABLE, htmlSize)')) { throw 'Unexpected upstream allocation implementation' }
+          $native = $native.Replace('GlobalAlloc(GMEM_MOVEABLE, htmlSize)', 'GlobalAlloc(0x0002, htmlSize)')
+          $writeAnchor = "Future<void> copyHtmlToClipboard(String html) async {`n    if (OpenClipboard(NULL) == FALSE) {"
+          $native = $native.Replace("`r`n", "`n")
+          if (!$native.Contains($writeAnchor)) { throw 'Unexpected upstream clipboard write implementation' }
+          $native = $native.Replace($writeAnchor, "Future<void> copyHtmlToClipboard(String html) async {`n    final owner = GetForegroundWindow();`n    if (owner == NULL || OpenClipboard(owner) == FALSE) {")
+          Set-Content -Encoding utf8 -NoNewline $bridgeSource $native
+          @'
+          dependency_overrides:
+            intl: any
+            quill_native_bridge_windows:
+              path: windows/.typesync-quill-bridge
+          '@ | Set-Content -Encoding utf8 pubspec_overrides.yaml
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { throw 'Patched Windows dependencies could not resolve' }
       - name: Test editor, storage and application models
         shell: pwsh
         run: |
@@ -195,7 +220,7 @@ jobs:
             bytes = (Get-Item $zip).Length
             signed = $false
             flutter = '3.27.1'
-            windows_clipboard_bridge = '0.0.2'
+            windows_clipboard_bridge = '0.0.2 (Win32 allocation flag and foreground clipboard owner compatibility)'
             windows_clipboard_probe = 'passed'
             firebase_web_client_initialization = 'passed'
             local_guest_startup = 'passed'
