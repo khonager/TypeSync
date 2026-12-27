@@ -39,9 +39,6 @@ class TypeSyncAppContent extends StatelessWidget {
           darkTheme: AppTheme.darkTheme(themeService.accentColor),
           themeMode: ThemeMode.dark,
 
-          // Set AuthWrapper as the home
-          home: const AuthWrapper(),
-
           // Content routes are restored from NavigationStateService after the
           // workspace data is ready. On web, using the browser path as an
           // additional initial route would otherwise put an argument-less
@@ -50,8 +47,12 @@ class TypeSyncAppContent extends StatelessWidget {
 
           navigatorObservers: [NavigationStateObserver()],
 
-          // Provide routes, but exclude the root, login and home to let AuthWrapper handle them
+          // The custom startup-route builder owns the initial AuthWrapper.
+          // Register the named root as well for explicit navigation; passing
+          // MaterialApp.home alongside onGenerateInitialRoutes asserts in
+          // Flutter debug builds and is redundant in release builds.
           routes: {
+            AppRouter.home: (_) => const AuthWrapper(),
             AppRouter.login: AppRouter.routes[AppRouter.login]!,
             AppRouter.editor: AppRouter.routes[AppRouter.editor]!,
             AppRouter.register: AppRouter.routes[AppRouter.register]!,
