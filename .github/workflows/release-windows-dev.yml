@@ -1,0 +1,213 @@
+name: Release Windows Development
+
+on:
+  push:
+    branches: [unstable]
+
+concurrency:
+  group: typesync-windows-development
+  cancel-in-progress: true
+
+jobs:
+  build-windows-development:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      asset: ${{ steps.version.outputs.asset }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Match development version to existing CI/CD run
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $line = Get-Content pubspec.yaml | Where-Object { $_ -match '^version:\s+\d+\.\d+\.\d+\+' } | Select-Object -First 1
+          if ($line -notmatch '^version:\s+(\d+\.\d+\.\d+)\+') { throw 'Invalid pubspec version' }
+          $base = $Matches[1]
+          $number = $null
+          for ($i = 0; $i -lt 24; $i++) {
+            $runs = gh api "repos/$env:GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$env:GITHUB_SHA&event=push&per_page=5" | ConvertFrom-Json
+            $match = $runs.workflow_runs | Where-Object { $_.head_sha -eq $env:GITHUB_SHA -and $_.head_branch -eq 'unstable' } | Select-Object -First 1
+            if ($null -ne $match) { $number = $match.run_number; break }
+            Start-Sleep -Seconds 5
+          }
+          if ($null -eq $number -or $number -lt 1 -or $number -gt 65535) { throw 'Could not match existing CI development build number' }
+          $version = "$base-dev.$number"
+          $asset = "TypeSync-$version-Windows-x86_64.zip"
+          $tag = "v$version-windows.$env:GITHUB_RUN_ID.$env:GITHUB_RUN_ATTEMPT"
+          "VERSION=$version" >> $env:GITHUB_ENV
+          "BUILD_NUMBER=$number" >> $env:GITHUB_ENV
+          "ASSET_NAME=$asset" >> $env:GITHUB_ENV
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "asset=$asset" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.27.1'
+          channel: stable
+          cache: true
+      - name: Resolve Windows-specific real clipboard bridge
+        shell: pwsh
+        run: |
+          # The repository's path override is a Linux build workaround with no
+          # native Windows CMake project. Use the actual upstream Windows
+          # implementation only here, without changing Android/Linux resolution.
+          @'
+          dependency_overrides:
+            intl: any
+            quill_native_bridge_windows: 0.0.2
+          '@ | Set-Content -Encoding utf8 pubspec_overrides.yaml
+          flutter config --enable-windows-desktop
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { throw 'Windows dependencies could not resolve' }
+          $deps = Get-Content .dart_tool/package_config.json -Raw | ConvertFrom-Json
+          $bridge = $deps.packages | Where-Object { $_.name -eq 'quill_native_bridge_windows' }
+          if ($bridge.rootUri -notmatch 'quill_native_bridge_windows-0\.0\.2') { throw 'Real Windows clipboard bridge not selected' }
+      - name: Test editor, storage and application models
+        shell: pwsh
+        run: |
+          flutter test --reporter expanded
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter unit/widget tests failed' }
+      - name: Verify native Windows clipboard in Flutter engine
+        shell: pwsh
+        run: |
+          @'
+          import 'package:flutter/services.dart';
+          import 'package:flutter_test/flutter_test.dart';
+          import 'package:integration_test/integration_test.dart';
+          import 'package:quill_native_bridge_platform_interface/quill_native_bridge_platform_interface.dart';
+
+          void main() {
+            IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+            testWidgets('Windows rich and plain clipboard round trip', (tester) async {
+              const marker = 'TypeSync Windows clipboard probe 74129';
+              final bridge = QuillNativeBridgePlatform.instance;
+              expect(await bridge.isSupported(QuillNativeBridgeFeature.getClipboardHtml), isTrue);
+              expect(await bridge.isSupported(QuillNativeBridgeFeature.copyHtmlToClipboard), isTrue);
+              await bridge.copyHtmlToClipboard('<b>$marker</b>');
+              expect(await bridge.getClipboardHtml(), contains(marker));
+              await Clipboard.setData(const ClipboardData(text: marker));
+              expect((await Clipboard.getData(Clipboard.kTextPlain))?.text, marker);
+              await Clipboard.setData(const ClipboardData(text: ''));
+            });
+          }
+          '@ | Set-Content -Encoding utf8 integration_test/windows_clipboard_probe.dart
+          flutter test integration_test/windows_clipboard_probe.dart -d windows --reporter expanded
+          if ($LASTEXITCODE -ne 0) { throw 'Native Windows clipboard probe failed' }
+      - name: Build unsigned Windows Development
+        shell: pwsh
+        run: |
+          flutter build windows --release --build-name=$env:VERSION --build-number=$env:BUILD_NUMBER --dart-define=IS_DEV=true
+          if ($LASTEXITCODE -ne 0) { throw 'Windows release build failed' }
+      - name: Validate release bundle and launch the actual executable
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $PWD 'build\windows\x64\runner\Release'
+          foreach ($file in @('typesync.exe','flutter_windows.dll','data\icudtl.dat','data\app.so','data\flutter_assets\AssetManifest.bin')) {
+            if (!(Test-Path (Join-Path $bundle $file))) { throw "Missing release bundle file: $file" }
+          }
+          $exe = Join-Path $bundle 'typesync.exe'
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          $pe = [BitConverter]::ToInt32($bytes, 60)
+          if ([BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x8664) { throw 'Windows executable is not x86_64' }
+          $versionInfo = (Get-Item $exe).VersionInfo
+          if ($versionInfo.ProductVersion -notlike "$env:VERSION*") { throw "Unexpected native product version: $($versionInfo.ProductVersion)" }
+          $proc = Start-Process -FilePath $exe -WorkingDirectory $bundle -PassThru
+          try {
+            $shown = $false
+            for ($i = 0; $i -lt 45; $i++) {
+              Start-Sleep -Seconds 1
+              $proc.Refresh()
+              if ($proc.HasExited) { throw "TypeSync exited during startup: $($proc.ExitCode)" }
+              if ($proc.MainWindowHandle -ne 0) { $shown = $true; break }
+            }
+            if (!$shown) { throw 'TypeSync did not create its native application window' }
+            Start-Sleep -Seconds 10
+            $proc.Refresh()
+            if ($proc.HasExited) { throw "TypeSync crashed after launch: $($proc.ExitCode)" }
+            Write-Host 'PASS: actual Windows release opened a native window and remained running'
+          } finally {
+            if (!$proc.HasExited) {
+              $null = $proc.CloseMainWindow()
+              if (!$proc.WaitForExit(5000)) { $proc.Kill() }
+            }
+          }
+      - name: Package immutable full Windows bundle and provenance
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release | Out-Null
+          $bundle = Join-Path $PWD 'build\windows\x64\runner\Release'
+          $zip = Join-Path $PWD "release\$env:ASSET_NAME"
+          Compress-Archive -Path "$bundle\*" -DestinationPath $zip -CompressionLevel Optimal
+          $digest = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  $env:ASSET_NAME" | Set-Content -Encoding ascii "release\$env:ASSET_NAME.sha256"
+          [ordered]@{
+            app = 'TypeSync'
+            platform = 'windows'
+            architecture = 'x86_64'
+            channel = 'development'
+            version = $env:VERSION
+            build_number = [int]$env:BUILD_NUMBER
+            source_commit = $env:GITHUB_SHA
+            asset = $env:ASSET_NAME
+            sha256 = $digest
+            bytes = (Get-Item $zip).Length
+            signed = $false
+            flutter = '3.27.1'
+            windows_clipboard_bridge = '0.0.2'
+            windows_clipboard_probe = 'passed'
+            native_launch = 'passed'
+            account_sync = 'not verified on hosted runner'
+          } | ConvertTo-Json | Set-Content -Encoding utf8 'release\windows-development.json'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: typesync-windows-development
+          path: release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-windows-development:
+    runs-on: ubuntu-latest
+    needs: build-windows-development
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: typesync-windows-development
+          path: release
+      - name: Publish new immutable Windows prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build-windows-development.outputs.version }}
+          ASSET: ${{ needs.build-windows-development.outputs.asset }}
+          TAG: ${{ needs.build-windows-development.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release
+          sha256sum -c "$ASSET.sha256"
+          python3 -c 'import json,os,hashlib; from pathlib import Path; m=json.loads(Path("windows-development.json").read_text(encoding="utf-8-sig")); p=Path(os.environ["ASSET"]); assert m["source_commit"]==os.environ["GITHUB_SHA"] and m["version"]==os.environ["VERSION"] and m["asset"]==p.name and m["sha256"]==hashlib.sha256(p.read_bytes()).hexdigest() and m["bytes"]==p.stat().st_size and not m["signed"]'
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/unstable" --jq '.object.sha')
+          if [[ "$head" != "$GITHUB_SHA" ]]; then echo 'Superseded by newer unstable source; not publishing'; exit 0; fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo 'Immutable release already exists'; exit 1; fi
+          cat > notes.md <<NOTES
+          Unsigned **Development** preview for Windows x86_64.
+
+          Version: $VERSION
+          Source: $GITHUB_SHA
+          Built with Flutter 3.27.1. The native Windows rich/text clipboard probe and release window startup passed on the hosted Windows runner.
+
+          Extract the complete ZIP and start typesync.exe. Do not copy just the executable. Windows SmartScreen may warn because this is unsigned. Native mobile purchases/home widgets are not Windows features; personal account sync and physical-device behavior were not verified.
+
+          SHA-256 and exact build provenance are attached. Android/Linux development releases remain independently managed by the existing workflows.
+          NOTES
+          gh release create "$TAG" "$ASSET" "$ASSET.sha256" windows-development.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false --title "TypeSync $VERSION Windows x86_64 Development" --notes-file notes.md
