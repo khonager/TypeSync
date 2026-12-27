@@ -87,7 +87,7 @@ jobs:
           $native = $native.Replace("`r`n", "`n")
           if (!$native.Contains($writeAnchor)) { throw 'Unexpected upstream clipboard write implementation' }
           $native = $native.Replace($writeAnchor, "Future<void> copyHtmlToClipboard(String html) async {`n    final owner = GetForegroundWindow();`n    if (owner == NULL || OpenClipboard(owner) == FALSE) {")
-          Set-Content -Encoding utf8 -NoNewline $bridgeSource $native
+          [IO.File]::WriteAllText($bridgeSource, $native, [Text.UTF8Encoding]::new($false))
           @'
           dependency_overrides:
             intl: any
