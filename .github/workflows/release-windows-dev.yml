@@ -10,7 +10,7 @@ concurrency:
 
 jobs:
   build-windows-development:
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 40
     permissions:
       contents: read
@@ -76,18 +76,51 @@ jobs:
         run: |
           flutter test --reporter expanded
           if ($LASTEXITCODE -ne 0) { throw 'Flutter unit/widget tests failed' }
-      - name: Verify native Windows clipboard in Flutter engine
+      - name: Verify native app guest startup and Windows clipboard
         shell: pwsh
         run: |
           @'
+          import 'package:firebase_core/firebase_core.dart';
           import 'package:flutter/services.dart';
           import 'package:flutter_test/flutter_test.dart';
           import 'package:integration_test/integration_test.dart';
           import 'package:quill_native_bridge_platform_interface/quill_native_bridge_platform_interface.dart';
+          import 'package:provider/provider.dart';
+          import 'package:typesync/main.dart' as app;
+          import 'package:typesync/firebase_options.dart';
+          import 'package:typesync/features/home/screens/home_screen.dart';
+          import 'package:typesync/core/services/auth_service.dart';
 
           void main() {
             IntegrationTestWidgetsFlutterBinding.ensureInitialized();
-            testWidgets('Windows rich and plain clipboard round trip', (tester) async {
+            testWidgets('Actual TypeSync guest startup and native clipboard', (tester) async {
+              Future<void> waitFor(Finder finder) async {
+                for (var i = 0; i < 180; i++) {
+                  await tester.pump(const Duration(milliseconds: 100));
+                  if (finder.evaluate().isNotEmpty) return;
+                  await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 250)));
+                }
+                fail('Timed out waiting for $finder');
+              }
+              await tester.runAsync(() async {
+                app.main();
+                await Future<void>.delayed(const Duration(milliseconds: 400));
+              });
+              final guest = find.text('Continue as Guest');
+              final home = find.byType(HomeScreen);
+              for (var i = 0; i < 180 && guest.evaluate().isEmpty && home.evaluate().isEmpty; i++) {
+                await tester.pump(const Duration(milliseconds: 100));
+                await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 250)));
+              }
+              expect(guest.evaluate().isNotEmpty || home.evaluate().isNotEmpty, isTrue,
+                  reason: 'Actual TypeSync sign-in or guest screen should appear');
+              expect(Firebase.apps, isNotEmpty);
+              expect(Firebase.app().options.appId, DefaultFirebaseOptions.web.appId);
+              if (guest.evaluate().isNotEmpty) await tester.tap(guest);
+              await waitFor(home);
+              final auth = tester.element(home.first).read<AuthService>();
+              expect(auth.isGuestMode, isTrue);
+              expect(auth.storageUserId, isNotNull);
               const marker = 'TypeSync Windows clipboard probe 74129';
               final bridge = QuillNativeBridgePlatform.instance;
               expect(await bridge.isSupported(QuillNativeBridgeFeature.getClipboardHtml), isTrue);
@@ -164,6 +197,8 @@ jobs:
             flutter = '3.27.1'
             windows_clipboard_bridge = '0.0.2'
             windows_clipboard_probe = 'passed'
+            firebase_web_client_initialization = 'passed'
+            local_guest_startup = 'passed'
             native_launch = 'passed'
             account_sync = 'not verified on hosted runner'
           } | ConvertTo-Json | Set-Content -Encoding utf8 'release\windows-development.json'
@@ -204,7 +239,7 @@ jobs:
 
           Version: $VERSION
           Source: $GITHUB_SHA
-          Built with Flutter 3.27.1. The native Windows rich/text clipboard probe and release window startup passed on the hosted Windows runner.
+          Built with Flutter 3.27.1. The registered Firebase client initialization, local guest startup, native Windows rich/text clipboard probe and release window startup passed on the hosted Windows runner.
 
           Extract the complete ZIP and start typesync.exe. Do not copy just the executable. Windows SmartScreen may warn because this is unsigned. Native mobile purchases/home widgets are not Windows features; personal account sync and physical-device behavior were not verified.
 

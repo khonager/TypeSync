@@ -87,13 +87,9 @@ class DefaultFirebaseOptions {
     iosBundleId: 'de.khonager.typesync',
   );
 
-  static const FirebaseOptions windows = FirebaseOptions(
-    apiKey: 'AIzaSyAXZ7gn9i6QGzpDJrbU7SG071F4bSNRnCs',
-    appId: '1:461465199276:windows:default',
-    messagingSenderId: '461465199276',
-    projectId: 'typesynced',
-    storageBucket: 'typesynced.firebasestorage.app',
-  );
+  // FlutterFire registers Windows as a Web app. Reuse this project's
+  // existing registered Web client instead of an unregistered Windows ID.
+  static const FirebaseOptions windows = web;
 
   // Linux uses web configuration since Linux app isn't registered in Firebase
   // Desktop platforms can typically use web app configuration
