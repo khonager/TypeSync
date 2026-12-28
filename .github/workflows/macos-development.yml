@@ -16,10 +16,10 @@ concurrency:
 jobs:
   build:
     if: github.ref == 'refs/heads/macos-development'
-    runs-on: macos-15-intel
+    runs-on: macos-15
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
-    timeout-minutes: 55
+    timeout-minutes: 155
     outputs:
       version: ${{ steps.source.outputs.version }}
       base: ${{ steps.source.outputs.base }}
@@ -138,4 +138,4 @@ jobs:
           gh release create "v$VERSION-macos.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" "$zip" "$zip.sha256" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
             --title "TypeSync $VERSION · macOS preview (Universal)" \
-            --notes "Development build from $BASE plus Mac compatibility changes at $GITHUB_SHA. Intel and Apple silicon, macOS 13+. Ad hoc signed only. No Developer ID signature or Apple notarization. Gatekeeper may block launch. The unpacked package rendered its first Flutter frame on Intel in CI. Both Mach-O slices verified. Apple silicon launch untested. Live sign-in, purchases and sync persistence require device testing."
+            --notes "Development build from $BASE plus Mac compatibility changes at $GITHUB_SHA. Intel and Apple silicon, macOS 13+. Ad hoc signed only. No Developer ID signature or Apple notarization. Gatekeeper may block launch. The unpacked package rendered its first Flutter frame on Apple silicon in CI. Both Mach-O slices verified. Intel launch untested. Live sign-in, purchases and sync persistence require device testing."
