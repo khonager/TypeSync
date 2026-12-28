@@ -78,14 +78,8 @@ class DefaultFirebaseOptions {
     iosBundleId: 'de.khonager.typesync',
   );
 
-  static const FirebaseOptions macos = FirebaseOptions(
-    apiKey: 'AIzaSyAXZ7gn9i6QGzpDJrbU7SG071F4bSNRnCs',
-    appId: '1:461465199276:macos:default',
-    messagingSenderId: '461465199276',
-    projectId: 'typesynced',
-    storageBucket: 'typesynced.firebasestorage.app',
-    iosBundleId: 'de.khonager.typesync',
-  );
+  // The Apple platforms share the registered de.khonager.typesync bundle ID.
+  static const FirebaseOptions macos = ios;
 
   // FlutterFire registers Windows as a Web app. Reuse this project's
   // existing registered Web client instead of an unregistered Windows ID.

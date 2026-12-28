@@ -1,3 +1,4 @@
+import 'dart:io' as macHost;
 /// TypeSync - A cross-platform note-taking application
 ///
 /// Main entry point for the application. Initializes Firebase,
@@ -131,6 +132,13 @@ void main() async {
   ]);
 
   // Run the app with multi-provider setup for state management
+  if (const bool.fromEnvironment('IS_DEV') && const bool.fromEnvironment('dart.library.io') &&
+      macHost.Platform.isMacOS &&
+      macHost.Platform.environment['MACOS_CI_FIRST_FRAME'] == '1') {
+    WidgetsBinding.instance.waitUntilFirstFrameRasterized.then((_) {
+      macHost.stdout.writeln('MACOS_FIRST_FRAME_OK');
+    });
+  }
   runApp(const TypeSyncApp());
 }
 
