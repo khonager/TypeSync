@@ -1,4 +1,3 @@
-import 'dart:io' as macHost;
 /// TypeSync - A cross-platform note-taking application
 ///
 /// Main entry point for the application. Initializes Firebase,
@@ -6,6 +5,8 @@ import 'dart:io' as macHost;
 // ignore_for_file: deprecated_member_use, experimental_member_use
 
 library;
+
+import 'dart:io' as macHost;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';

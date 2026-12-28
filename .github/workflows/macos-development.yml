@@ -57,6 +57,7 @@ jobs:
           flutter config --enable-macos-desktop
           test "$(/usr/libexec/PlistBuddy -c 'Print BUNDLE_ID' ios/Runner/GoogleService-Info.plist)" = de.khonager.typesync
           flutter pub get
+          dart analyze lib/main.dart
           flutter test --no-pub test/widget/app_initial_routes_test.dart test/unit/hunspell_dictionary_test.dart
 
       - name: Build native universal Mac preview
