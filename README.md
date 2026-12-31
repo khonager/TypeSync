@@ -4,6 +4,14 @@ A cross-platform note-taking app with cloud sync, markdown support, and producti
 
 ![TypeSync Design](docs/design-preview.png)
 
+## Screenshots
+
+Actual isolated development preview of Markdown and text import; this is not a claim that the import is already in stable.
+
+![TypeSync desktop development: Markdown and text import preview with sample notes](docs/screenshots/typesync-import-preview.webp)
+
+*TypeSync desktop development: Markdown and text import preview with sample notes.*
+
 ## Features
 
 ### Core Features
